@@ -19,15 +19,24 @@ def call(_tool, **a):
 
 
 @pytest.fixture()
-def plate(tmp_path):
-    STATE.settings["job_dir"] = str(tmp_path / "jobs")
+def plate(tmp_path, monkeypatch):
+    monkeypatch.setitem(STATE.settings, "job_dir", str(tmp_path / "jobs"))
+    monkeypatch.setitem(STATE.settings, "standard", "AS1100")
+    monkeypatch.setenv("HERMES_SHAPEROTATOR_DATA", str(tmp_path))
     STATE.job_dir = None
     STATE.backend_name = "freecad"
-    call("cad_document", action="new_part", name="Bracket plate")
-    call("cad_sketch", plane="XY", shapes=[{"shape": "rect", "x": 60, "y": 25, "width": 120, "height": 50}])
-    call("cad_feature", type="extrude", distance=10)
-    call("cad_feature", type="hole", x=20, y=25, diameter=11)
-    call("cad_feature", type="hole", x=100, y=25, diameter=11)
+    commands = [
+        ("cad_document", {"action": "new_part", "name": "Bracket plate"}),
+        ("cad_sketch", {"plane": "XY", "shapes": [
+            {"shape": "rect", "x": 60, "y": 25, "width": 120, "height": 50}]}),
+        ("cad_feature", {"type": "extrude", "distance": 10}),
+        ("cad_sketch", {"plane": "XY", "offset": 10, "shapes": [
+            {"shape": "circle", "x": x, "y": 25, "diameter": 11} for x in (20, 100)]}),
+        ("cad_feature", {"type": "extrude", "distance": 10, "operation": "cut"}),
+    ]
+    for tool, args in commands:
+        result = call(tool, **args)
+        assert result["ok"], result
     return tmp_path
 
 
@@ -87,3 +96,62 @@ def test_handler_enforces_gate_and_force_once(plate):
     assert call("cad_drawing", action="export_pdf", path=str(plate / "x.pdf"))["ok"]
     r = call("cad_drawing", action="export_pdf", path=str(plate / "y.pdf"))
     assert not r["ok"]                                                  # override was one-shot
+
+
+def test_long_panel_exports_with_clear_views_and_hole_label(plate):
+    step = plate / "long_panel.step"
+    worker = STATE.backend("freecad")
+    built = worker.call("python", code=f"""
+panel = Part.makeBox(600, 2400, 19)
+panel = panel.cut(Part.makeBox(8, 2402, 9, V(572, -1, 10)))
+for y in range(64, 193, 32):
+    panel = panel.cut(Part.makeCylinder(2.5, 12, V(37, y, 7)))
+panel.exportStep({str(step)!r})
+""")
+    assert not built.get("error"), built
+    props = {"title": "Long panel", "drawing_number": "P-001", "material": "Panel 19 mm", "drawn_by": "Test"}
+    assert call("cad_drawing", action="new", standard="DIN", sheet_size="A3", properties=props)["ok"]
+    layout = call("cad_drawing", action="part_sheet", standard="DIN", model_path=str(step),
+                  views="top,front,right,iso")
+    assert layout["ok"] and layout["scale"] == "1:20", layout
+    assert layout["hole_callouts"] == ["5× Ø5 × 12 DEEP"]
+
+    checked = call("cad_drawing", action="check")
+    assert checked["export_allowed"], checked["report"]
+    result = worker.call("python", code="""
+import __main__
+sheet = __main__._DRAWING['sheet']
+note, = sheet.notes
+x, _ = note['label']
+left, _, right, _ = sheet._view_box(note['view'])
+assert (x < left if note['align'] == 'right' else x > right)
+assert sheet.extent('front')[1] > sheet.extent('top')[3]
+assert sheet.views['front']['origin'][1] == sheet.views['right']['origin'][1]
+""")
+    assert not result.get("error"), result
+    pdf = plate / "long_panel.pdf"
+    exported = call("cad_drawing", action="export_pdf", path=str(pdf))
+    assert exported["ok"] and pdf.read_bytes().startswith(b"%PDF"), exported
+
+
+@pytest.mark.parametrize("sheet_size", ["A3", "A2"])
+def test_large_assembly_fits_at_an_automatic_scale_but_respects_manual_scale(plate, sheet_size):
+    model = plate / "wide_assembly.step"
+    built = STATE.backend("freecad").call("python", code=f"""
+members = [Part.makeBox(19, 600, 880, V(x, 0, 0)) for x in (0, 990, 1980, 2981)]
+members.append(Part.makeBox(3000, 620, 20, V(0, -20, 880)))
+Part.Compound(members).exportStep({str(model)!r})
+""")
+    assert not built.get("error"), built
+    props = {"title": "Wide assembly", "drawing_number": "A-001", "material": "Panel", "drawn_by": "Test"}
+    assert call("cad_drawing", action="new", standard="AS1100", sheet_size=sheet_size, properties=props)["ok"]
+    args = {"action": "part_sheet", "model_path": str(model), "views": "front,top,right,iso"}
+    automatic = call("cad_drawing", **args)
+    assert automatic["ok"] and automatic["projection"] == "third angle", automatic
+    # A2 initially fits at 1:10 by model size, but needs 1:20 once the views are laid out.
+    assert automatic["scale"] == "1:20", automatic
+    checked = call("cad_drawing", action="check")
+    assert checked["export_allowed"], checked["report"]
+    manual = call("cad_drawing", **args, scale=0.1)
+    assert manual["ok"] and manual["scale"] == "1:10", manual
+    assert not call("cad_drawing", action="check")["export_allowed"]

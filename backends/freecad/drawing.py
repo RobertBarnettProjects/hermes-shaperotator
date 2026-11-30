@@ -24,6 +24,7 @@ TB_W, TB_H, BORDER = 180.0, 46.0, 10.0
 DIM_GAP = 9.0          # first dimension line offset from the view (mm on paper)
 DIM_STEP = 7.0         # spacing between stacked dimension lines
 TEXT = 3.5             # text height mm
+VIEW_CLEARANCE = 4.0   # minimum paper gap between annotated views and beside hole labels
 
 
 class DrawingError(Exception):
@@ -182,24 +183,36 @@ class Sheet:
     def part_sheet(self, shape, views=("front", "top", "right", "iso"), scale=0, title=""):
         if shape is None or shape.isNull() or not shape.Solids:
             raise DrawingError("no solid to draw — build or open a part first")
-        self.part = shape
         names = [v.strip().lower() for v in views if v.strip()]
         proj = {n: project(shape, n) for n in names}
+        self.part = shape
         bb = shape.BoundBox
-        L, Wd, Hh = bb.XLength, bb.YLength, bb.ZLength
+        lengths = bb.XLength, bb.YLength, bb.ZLength
+        L, Wd, Hh = lengths
         side = "right" if "right" in proj else ("left" if "left" in proj else None)
         area_w = self.W - 2 * BORDER - 10
         area_h = self.H - 2 * BORDER - TB_H - 10
-        sizes = {"w": L + (Wd if side else 0) + (0 if not proj.get("iso") else 0),
+        sizes = {"w": L + (Wd if side else 0),
                  "h": Hh + (Wd if "top" in proj else 0),
                  "w_pad": 2 * (DIM_GAP + 3 * DIM_STEP) + 25, "h_pad": 2 * (DIM_GAP + 3 * DIM_STEP) + 25}
         if scale:
             s = float(scale)
-            num, den = (s, 1) if s >= 1 else (1, round(1 / s))
+            scales = [(s, 1) if s >= 1 else (1, round(1 / s))]
         else:
-            num, den = _choose_scale(sizes, area_w, area_h)
-        self.scale = (num, den)
-        k = num / den
+            initial = _choose_scale(sizes, area_w, area_h)
+            scales = SCALES[SCALES.index(initial):]
+        hole_data = holes(shape)
+        for candidate in scales:
+            self.scale = candidate
+            self._layout(proj, lengths, side, hole_data)
+            if not self._layout_issues():
+                break
+        self.props.setdefault("title", title or "PART")
+        return self.summary()
+
+    def _layout(self, projections, lengths, side, hole_data):
+        length, width, height = lengths
+        k = self.scale[0] / self.scale[1]
         gap = DIM_GAP + 3 * DIM_STEP + 8
         # front view origin (paper mm, lower-left of the view's bbox)
         x0 = BORDER + 12 + DIM_GAP + 2 * DIM_STEP
@@ -208,29 +221,45 @@ class Sheet:
         pos = {}
         if third:
             pos["front"] = (x0, y0)
-            if "top" in proj:
-                pos["top"] = (x0, y0 + Hh * k + gap)
+            if "top" in projections:
+                pos["top"] = (x0, y0 + height * k + gap)
             if side:
-                pos[side] = (x0 + L * k + gap, y0)
+                pos[side] = (x0 + length * k + gap, y0)
         else:   # first angle: top view below the front view, right view on the left
-            top_h = Wd * k + gap if "top" in proj else 0
-            side_w = Wd * k + gap if side else 0
+            top_h = width * k + gap if "top" in projections else 0
+            side_w = width * k + gap if side else 0
             pos["front"] = (x0 + side_w, y0 + top_h)
-            if "top" in proj:
+            if "top" in projections:
                 pos["top"] = (x0 + side_w, y0)
             if side:
                 pos[side] = (x0, y0 + top_h)
-        if "iso" in proj:
-            ib = proj["iso"]["bbox"]
+        if "iso" in projections:
+            ib = projections["iso"]["bbox"]
             iw, ih = (ib[2] - ib[0]) * k, (ib[3] - ib[1]) * k
             pos["iso"] = (self.W - BORDER - 12 - iw, self.H - BORDER - 12 - ih)
-        for n, p in proj.items():
-            if n not in pos:
-                continue
-            self.views[n] = {**p, "origin": pos[n]}
-        self._dimension(L, Wd, Hh, side)
-        self.props.setdefault("title", title or "PART")
-        return self.summary()
+        self.views = {n: {**view, "origin": pos[n]} for n, view in projections.items() if n in pos}
+        self._dimension(*lengths, side, hole_data)
+        boxes = {n: self.extent(n) for n in self.views}
+        row = tuple(n for n in ("front", side) if n in boxes)
+        dx = dy = 0.0
+        horizontal = vertical = ()
+        if len(row) == 2:
+            left, right = row if third else row[::-1]
+            dx = boxes[left][2] + VIEW_CLEARANCE - boxes[right][0]
+            horizontal = (side,) if third else ("front", "top")
+        if "top" in boxes and row:
+            if third:
+                dy = max(boxes[n][3] for n in row) + VIEW_CLEARANCE - boxes["top"][1]
+                vertical = ("top",)
+            else:
+                dy = boxes["top"][3] + VIEW_CLEARANCE - min(boxes[n][1] for n in row)
+                vertical = row
+        if dx > 0 or dy > 0:
+            for name, view in self.views.items():
+                x, y = view["origin"]
+                view["origin"] = (x + (max(0, dx) if name in horizontal else 0),
+                                  y + (max(0, dy) if name in vertical else 0))
+            self._dimension(*lengths, side, hole_data)
 
     def _paper(self, view, u, v):
         vw = self.views[view]
@@ -244,7 +273,7 @@ class Sheet:
         b = self._paper(view, vw["bbox"][2], vw["bbox"][3])
         return a[0], a[1], b[0], b[1]
 
-    def _dimension(self, L, Wd, Hh, side):
+    def _dimension(self, L, Wd, Hh, side, hole_data=None):
         self.dims, self.notes, self.centre_marks = [], [], []
         if "front" in self.views:
             x1, y1, x2, y2 = self._view_box("front")
@@ -263,7 +292,7 @@ class Sheet:
                                   "side": -1, "value": Wd, "what": "overall width"})
         # holes: show where they appear as circles
         groups = {}
-        for h in holes(self.part):
+        for h in holes(self.part) if hole_data is None else hole_data:
             for n in ("top", "front", side):
                 if not n or n not in self.views:
                     continue
@@ -301,6 +330,32 @@ class Sheet:
                                       "value": val, "what": f"hole Ø{dia:g} position"})
                     lev[n] = lv_ + 1
         self._feature_dims(level_h, level_v)
+        self._position_hole_labels()
+
+    def _position_hole_labels(self):
+        views = {note["view"] for note in self.notes}
+        bounds = {n: self._dimension_extent(n) for n in views}
+        next_y = {}
+        for note in sorted(self.notes, key=lambda n: (n["y"], n["x"])):
+            name = note["view"]
+            x1, _, x2, _ = self._view_box(name)
+            left = bounds[name][0] - VIEW_CLEARANCE
+            right = bounds[name][2] + VIEW_CLEARANCE
+            width = self._label_width(note)
+            fits_left = left - width >= BORDER
+            fits_right = right + width <= self.W - BORDER
+            on_left = fits_left if fits_left != fits_right else note["x"] < (x1 + x2) / 2
+            label_x = left if on_left else right
+            key = name, on_left
+            y = max(note["y"] + 10, next_y.get(key, 0))
+            next_y[key] = y + TEXT + VIEW_CLEARANCE
+            note["label"] = (label_x, y)
+            note["align"] = "right" if on_left else "left"
+
+    @staticmethod
+    def _label_width(note):
+        # A conservative paper width for the controlled hole callout strings.
+        return 0.62 * TEXT * len(note["text"])
 
     def _feature_dims(self, level_h, level_v):
         """Baseline dimensions for every intermediate edge level (steps, plate thicknesses) that no
@@ -355,8 +410,7 @@ class Sheet:
                 done[av].add(val)
         self.dimensioned = done
 
-    def extent(self, n):
-        """Paper box of a view including its dimension lines, texts, label and hole callouts."""
+    def _dimension_extent(self, n):
         x1, y1, x2, y2 = self._view_box(n)
         for d in self.dims:
             if d["view"] != n:
@@ -368,11 +422,20 @@ class Sheet:
             else:
                 x = d["a"][0] + d["side"] * off
                 x1, x2 = min(x1, x - TEXT - 2), max(x2, x + 1)
+        return x1, y1, x2, y2
+
+    def extent(self, n):
+        """Paper box of a view including its dimension lines, texts, label and hole callouts."""
+        x1, y1, x2, y2 = self._dimension_extent(n)
         for note in self.notes:
-            if note["view"] == n:
-                tx = note["x"] + note["r"] * 0.71 + 10
-                ty = note["y"] + note["r"] * 0.71 + 10
-                x2, y2 = max(x2, tx + 0.62 * TEXT * len(note["text"])), max(y2, ty + TEXT + 1)
+            if note["view"] != n:
+                continue
+            tx, ty = note["label"]
+            if note["align"] == "right":
+                x1 = min(x1, tx - self._label_width(note))
+            else:
+                x2 = max(x2, tx + self._label_width(note))
+            y1, y2 = min(y1, ty), max(y2, ty + TEXT + 1)
         y1 -= TEXT + 4          # view label
         return x1, y1, x2, y2
 
@@ -383,10 +446,8 @@ class Sheet:
                 "hole_callouts": [n["text"] for n in self.notes]}
 
     # ------------------------------------------------------------------ QA
-    def check(self):
+    def _layout_issues(self):
         issues = []
-        if not self.views:
-            issues.append("no views on the sheet")
         boxes = {n: self.extent(n) for n in self.views}
         for n, (x1, y1, x2, y2) in boxes.items():
             if x1 < BORDER or y1 < BORDER or x2 > self.W - BORDER or y2 > self.H - BORDER:
@@ -400,6 +461,10 @@ class Sheet:
                 A, B = boxes[a], boxes[b]
                 if A[2] > B[0] and A[0] < B[2] and A[3] > B[1] and A[1] < B[3]:
                     issues.append(f"{a} and {b} views (with their dimensions) overlap")
+        return issues
+
+    def check(self):
+        issues = self._layout_issues() if self.views else ["no views on the sheet"]
         whats = {d["what"] for d in self.dims}
         for need in ("overall length", "overall height", "overall width"):
             if need not in whats:
@@ -456,11 +521,11 @@ class Sheet:
         for d in self.dims:
             self._draw_dim(ax, d, thin, fs)
         for note in self.notes:
-            ang = math.radians(45)
+            tx, ty = note["label"]
+            ang = math.atan2(ty - note["y"], tx - note["x"])
             sx = note["x"] + note["r"] * math.cos(ang)
             sy = note["y"] + note["r"] * math.sin(ang)
-            tx, ty = sx + 10, sy + 10
-            ax.annotate(note["text"], xy=(sx, sy), xytext=(tx, ty), fontsize=fs, va="bottom",
+            ax.annotate(note["text"], xy=(sx, sy), xytext=(tx, ty), fontsize=fs, va="bottom", ha=note["align"],
                         arrowprops=dict(arrowstyle="-|>", lw=thin, color="black", shrinkA=0, shrinkB=0,
                                         mutation_scale=8))
         self._title_block(ax, fs, thin)
