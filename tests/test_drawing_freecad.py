@@ -34,7 +34,7 @@ def plate(tmp_path):
 def test_sheet_check_gate_and_pdf(plate):
     r = call("cad_drawing", action="new", standard="AS1100", sheet_size="A3")
     assert r["ok"], r
-    r = call("cad_drawing", action="part_sheet", views="front,top,right,iso")
+    r = call("cad_drawing", action="part_sheet", views="front,top,right,iso", standard="AS1100")
     assert r["ok"], r
     assert r["views"] == ["front", "top", "right", "iso"] and r["projection"] == "third angle"
     assert "2× Ø11 THRU" in r["hole_callouts"]
@@ -57,7 +57,7 @@ def test_sheet_check_gate_and_pdf(plate):
 
 def test_first_angle_layout(plate):
     call("cad_drawing", action="new", standard="ISO")
-    r = call("cad_drawing", action="part_sheet", views="front,top,right")
+    r = call("cad_drawing", action="part_sheet", views="front,top,right", standard="ISO")
     assert r["ok"] and r["projection"] == "first angle"
 
 
@@ -65,8 +65,8 @@ def test_rendered_sheet_reaches_the_pane(plate, monkeypatch):
     import asyncio
     import importlib.util
     monkeypatch.setenv("HERMES_SHAPEROTATOR_DATA", str(plate))
-    call("cad_drawing", action="new")
-    call("cad_drawing", action="part_sheet")
+    call("cad_drawing", action="new", standard="ISO")
+    call("cad_drawing", action="part_sheet", standard="ISO")
     call("cad_drawing", action="render", path=str(plate / "pane.png"))
     spec = importlib.util.spec_from_file_location(
         "hcad_api2", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dashboard",
@@ -78,8 +78,8 @@ def test_rendered_sheet_reaches_the_pane(plate, monkeypatch):
 
 
 def test_handler_enforces_gate_and_force_once(plate):
-    call("cad_drawing", action="new")
-    call("cad_drawing", action="part_sheet")
+    call("cad_drawing", action="new", standard="ISO")
+    call("cad_drawing", action="part_sheet", standard="ISO")
     r = call("cad_drawing", action="export_pdf", path=str(plate / "x.pdf"))
     assert not r["ok"] and "QA gate" in r["error"]                    # no check yet
     assert "QA gate" in P._slash("force-export")
@@ -87,3 +87,26 @@ def test_handler_enforces_gate_and_force_once(plate):
     assert call("cad_drawing", action="export_pdf", path=str(plate / "x.pdf"))["ok"]
     r = call("cad_drawing", action="export_pdf", path=str(plate / "y.pdf"))
     assert not r["ok"]                                                  # override was one-shot
+
+
+def test_concave_fillet_is_not_a_hole(tmp_path):
+    """A fillet is a concave cylinder too, so the bore detector used to call it a hole: an L-block
+    with one R4 fillet came out with a 'Ø8 THRU' callout, a centre mark and invented position
+    dimensions. Only a real bore (>= 180 deg of arc) may be called out."""
+    STATE.settings["job_dir"] = str(tmp_path / "jobs")
+    STATE.job_dir = None
+    STATE.backend_name = "freecad"
+    call("cad_document", action="new_part", name="Filleted corner")
+    # L in the XZ plane, extruded: material fills everything but the (x < 10, z > 10) quadrant,
+    # so the corner at (10, 10) is a concave (re-entrant) edge.
+    call("cad_sketch", plane="XZ",
+         shapes=[{"shape": "profile", "points": [[0, 0], [60, 0], [60, 10], [10, 10], [10, 40], [0, 40]]}])
+    call("cad_feature", type="extrude", distance=20, direction="symmetric")
+    edge = call("cad_inspect", what="find_edge", x=10, y=0, z=10)["edge"]
+    call("cad_feature", type="fillet", radius=4, edges=[edge])
+
+    call("cad_drawing", action="new", standard="ISO")
+    r = call("cad_drawing", action="part_sheet", views="front,top,right", standard="ISO")
+    assert r["ok"], r
+    assert r["hole_callouts"] == [], r["hole_callouts"]
+    assert not any("Ø" in d for d in r["dimensions"]), r["dimensions"]
