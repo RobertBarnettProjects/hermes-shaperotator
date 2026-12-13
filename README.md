@@ -178,7 +178,7 @@ sends none still times out. A server without a profile also works, with conserva
 | `cad_native` | Inventor only: any inventor-forge tool by name. Its Python and PDF tools are redirected to `cad_python` and the gated export |
 
 Slash command: `/cad status | backend <name> | preview | folder | force-export`.
-Bundled skills: `hermes-shaperotator:cad-modelling`, `hermes-shaperotator:cad-fea`.
+Bundled skills: `hermes-shaperotator:cad-modelling`, `hermes-shaperotator:cad-fea`, `hermes-shaperotator:cad-fabrication`.
 
 ## Verification of quoted figures
 

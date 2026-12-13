@@ -50,6 +50,9 @@ def panel_frame(frame):
         raise ValueError("frame: expected signed unit axes along assembly X/Y/Z")
     if len({tuple(abs(n) for n in axis) for axis in basis}) != 3:
         raise ValueError("frame: axes must be perpendicular")
+    (a1, a2, a3), (b1, b2, b3) = basis[0], basis[1]
+    if [a2 * b3 - a3 * b2, a3 * b1 - a1 * b3, a1 * b2 - a2 * b1] != [-n for n in basis[2]]:
+        raise ValueError("frame: mirrored axes; u × v must point out of the machined face (opposite to depth)")
     return {"origin_mm": [float(number(n, "frame.origin_mm", signed=True)) for n in origin],
             "u": basis[0], "v": basis[1], "depth": basis[2]}
 

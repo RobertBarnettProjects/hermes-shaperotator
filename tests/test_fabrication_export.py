@@ -67,3 +67,12 @@ def test_cli_creates_both_outputs_and_preserves_a_previous_run(tmp_path, job):
     result = subprocess.run(command, capture_output=True, text=True)
     assert result.returncode == 2 and "output directory exists" in result.stderr
     assert {path.name: path.read_bytes() for path in out.iterdir()} == before
+
+
+def test_mirrored_frame_is_rejected(tmp_path, job):
+    """u × v must point out of the machined face; swapping u and v mirrors the panel."""
+    frame = job["panels"][0]["frame"]
+    frame["u"], frame["v"] = frame["v"], frame["u"]
+    with pytest.raises(ValueError, match="mirrored axes"):
+        export.write_exports(job, tmp_path)
+    assert not list(tmp_path.iterdir())
