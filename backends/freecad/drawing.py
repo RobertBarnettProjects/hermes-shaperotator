@@ -105,6 +105,10 @@ def holes(shape):
         radial = radial - axis * radial.dot(axis)
         if radial.Length < 1e-9 or n.dot(radial) > 0:
             continue                    # convex (a boss or a fillet), not a hole
+        if (u1 - u0) < math.pi:
+            continue                    # a concave fillet is a concave cylinder too, but it wraps at
+                                        # most 90 deg; a bore wraps 180 (slot end, one half of a split
+                                        # bore) or 360 — anything narrower is a fillet, not a hole
         ax = V(axis)
         ax.normalize()
         ext = [v.Point.dot(ax) for v in f.Vertexes] or [0]
