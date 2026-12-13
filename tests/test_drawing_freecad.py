@@ -110,3 +110,24 @@ def test_concave_fillet_is_not_a_hole(tmp_path):
     assert r["ok"], r
     assert r["hole_callouts"] == [], r["hole_callouts"]
     assert not any("Ø" in d for d in r["dimensions"]), r["dimensions"]
+
+
+
+def test_bore_split_by_two_keyways_is_still_a_hole(tmp_path):
+    """Two opposite keyways split a Ø20 bore into two faces of about 145 deg each. They are one hole:
+    the faces of a bore are judged by their total arc, not one by one."""
+    STATE.settings["job_dir"] = str(tmp_path / "jobs")
+    STATE.job_dir = None
+    STATE.backend_name = "freecad"
+    call("cad_document", action="new_part", name="Hub")
+    call("cad_sketch", plane="XY", shapes=[{"shape": "rect", "x": 30, "y": 30, "width": 60, "height": 60}])
+    call("cad_feature", type="extrude", distance=20)
+    call("cad_feature", type="hole", x=30, y=30, diameter=20)
+    call("cad_sketch", plane="XY", shapes=[{"shape": "rect", "x": 30, "y": 41, "width": 6, "height": 6},
+                                           {"shape": "rect", "x": 30, "y": 19, "width": 6, "height": 6}])
+    call("cad_feature", type="extrude", distance=20, operation="cut", extent="all")
+
+    call("cad_drawing", action="new", standard="ISO")
+    r = call("cad_drawing", action="part_sheet", views="front,top,right", standard="ISO")
+    assert r["ok"], r
+    assert r["hole_callouts"] == ["Ø20 THRU"], r["hole_callouts"]

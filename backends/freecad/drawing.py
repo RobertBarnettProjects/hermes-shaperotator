@@ -105,10 +105,6 @@ def holes(shape):
         radial = radial - axis * radial.dot(axis)
         if radial.Length < 1e-9 or n.dot(radial) > 0:
             continue                    # convex (a boss or a fillet), not a hole
-        if (u1 - u0) < math.pi:
-            continue                    # a concave fillet is a concave cylinder too, but it wraps at
-                                        # most 90 deg; a bore wraps 180 (slot end, one half of a split
-                                        # bore) or 360 — anything narrower is a fillet, not a hole
         ax = V(axis)
         ax.normalize()
         ext = [v.Point.dot(ax) for v in f.Vertexes] or [0]
@@ -122,14 +118,20 @@ def holes(shape):
         except Exception:
             through = False
         out.append({"diameter": round(2 * srf.Radius, 3), "axis": (ax.x, ax.y, ax.z),
-                    "centre": (mid.x, mid.y, mid.z), "depth": round(depth, 2), "through": through})
-    # merge duplicate faces of one hole (split cylinders)
+                    "centre": (mid.x, mid.y, mid.z), "depth": round(depth, 2), "through": through,
+                    "arc": u1 - u0})
+    # merge the faces of one hole (OCC splits a bore at its seam, at a slit or where it breaks out)
     merged = []
     for h in out:
-        if any(abs(h["diameter"] - m["diameter"]) < 1e-3 and _same_axis_line(h, m) for m in merged):
-            continue
-        merged.append(h)
-    return merged
+        m = next((m for m in merged if abs(h["diameter"] - m["diameter"]) < 1e-3 and _same_axis_line(h, m)), None)
+        if m:
+            m["arc"] += h["arc"]
+        else:
+            merged.append(h)
+    # A concave fillet is a concave cylinder too, but it wraps less than 180 deg (90 deg at a square
+    # corner, 180 deg less the included angle in general). A bore wraps 180 deg or more in total, even
+    # when it is split into pieces that are each narrower (a slit collar, a hole that breaks out).
+    return [{k: v for k, v in m.items() if k != "arc"} for m in merged if m["arc"] >= math.pi - 1e-6]
 
 
 def _same_axis_line(a, b):
