@@ -209,3 +209,17 @@ def test_part_sheet_reports_when_no_scale_fits(plate):
     r = call("cad_drawing", action="part_sheet", model_path=str(model), views="front,top,right")
     assert r["ok"] and r["scale"] == "1:50", r
     assert r["layout_issues"] and "larger sheet_size" in r["message"], r
+
+
+def test_grouped_hole_leader_points_at_the_nearest_hole(plate):
+    """A '2× Ø11' label beside the plan points at the hole on its own side, not across the part."""
+    assert call("cad_drawing", action="new", standard="AS1100", sheet_size="A3")["ok"]
+    assert call("cad_drawing", action="part_sheet", views="front,top,right,iso")["ok"]
+    result = STATE.backend("freecad").call("python", code="""
+import __main__
+note, = __main__._DRAWING['sheet'].notes
+xs = [p[0] for p in note['points']]
+assert len(xs) == 2
+assert note['x'] == (min(xs) if note['align'] == 'right' else max(xs)), note
+""")
+    assert not result.get("error"), result

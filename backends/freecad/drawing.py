@@ -326,7 +326,7 @@ class Sheet:
             count = f"{len(centres)}× " if len(centres) > 1 else ""
             label = f"{count}Ø{dia:g} {'THRU' if thru else f'× {depth:g} DEEP'}"
             self.notes.append({"view": n, "x": pc[0][0], "y": pc[0][1], "r": r_paper, "text": label,
-                               "diameter": dia, "count": len(centres)})
+                               "diameter": dia, "count": len(centres), "points": [tuple(q) for q in pc]})
             # position dimensions from the view's lower-left corner (datum edges)
             x1, y1, x2, y2 = self._view_box(n)
             for (px, py), (cu, cv) in zip(pc, centres):
@@ -358,6 +358,10 @@ class Sheet:
             fits_right = right + width <= self.W - BORDER
             on_left = fits_left if fits_left != fits_right else note["x"] < (x1 + x2) / 2
             label_x = left if on_left else right
+            # point the leader at the hole of the group nearest the label, so it does not cross the part
+            side_x = -1 if on_left else 1
+            note["x"], note["y"] = max(note.get("points") or [(note["x"], note["y"])],
+                                       key=lambda q: (side_x * q[0], q[1]))
             key = name, on_left
             y = max(note["y"] + 10, next_y.get(key, 0))
             next_y[key] = y + TEXT + VIEW_CLEARANCE
