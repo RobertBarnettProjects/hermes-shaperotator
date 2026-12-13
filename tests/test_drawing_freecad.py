@@ -198,3 +198,14 @@ def test_bore_split_by_two_keyways_is_still_a_hole(tmp_path):
     r = call("cad_drawing", action="part_sheet", views="front,top,right", standard="ISO")
     assert r["ok"], r
     assert r["hole_callouts"] == ["Ø20 THRU"], r["hole_callouts"]
+
+
+def test_part_sheet_reports_when_no_scale_fits(plate):
+    """A 30 m beam does not fit an A4 sheet even at 1:50; part_sheet says so instead of passing quietly."""
+    model = plate / "beam.step"
+    built = STATE.backend("freecad").call("python", code=f"Part.makeBox(30000, 100, 100).exportStep({str(model)!r})")
+    assert not built.get("error"), built
+    assert call("cad_drawing", action="new", standard="AS1100", sheet_size="A4")["ok"]
+    r = call("cad_drawing", action="part_sheet", model_path=str(model), views="front,top,right")
+    assert r["ok"] and r["scale"] == "1:50", r
+    assert r["layout_issues"] and "larger sheet_size" in r["message"], r

@@ -211,10 +211,16 @@ class Sheet:
         for candidate in scales:
             self.scale = candidate
             self._layout(proj, lengths, side, hole_data)
-            if not self._layout_issues():
+            issues = self._layout_issues()
+            if not issues:
                 break
         self.props.setdefault("title", title or "PART")
-        return self.summary()
+        out = self.summary()
+        if issues:      # no candidate scale fits: say so now rather than leaving it to `check`
+            out["layout_issues"] = issues
+            out["message"] = (f"the views do not fit on {self.size} at {out['scale']}: use a larger sheet_size, "
+                              "fewer views or another scale")
+        return out
 
     def _layout(self, projections, lengths, side, hole_data):
         length, width, height = lengths
